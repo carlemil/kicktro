@@ -13,6 +13,15 @@ name: Deploy Pages
 on:
   push:
     branches: [main]
+    # Only what "Stage site" below publishes. A push touching none of it (README, src/,
+    # tools/, server/) has nothing to deploy — and each needless run is one more chance to
+    # hit the artifact flake the retry below exists for (2026-11-26: a README-only push).
+    paths:
+      - index.html
+      - dev-index.html
+      - CNAME
+      - thumbs/**
+      - .github/workflows/pages.yml
   workflow_dispatch:
 permissions:
   contents: read
@@ -25,11 +34,11 @@ jobs:
   deploy:
     environment:
       name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+      url: ${{ steps.deployment.outputs.page_url || steps.deployment_retry.outputs.page_url }}
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/configure-pages@v5
+      - uses: actions/checkout@v7
+      - uses: actions/configure-pages@v6
       # Stage ONLY the site files. Uploading `path: .` tars the whole checkout — with the
       # generated ~1 MB pages committed on every change, the artifact ballooned and each
       # deploy took 8–10 minutes. The site needs just the two pages (the changelog link
@@ -45,8 +54,19 @@ jobs:
           # The built-in gallery scenes' thumbnails (poster .webp + hover clip .mp4), rendered
           # by tools/thumbs.js --builtin and referenced as thumbs/<slug>.* beside the page.
           if [ -d thumbs ]; then cp -r thumbs _site/; fi
-      - uses: actions/upload-pages-artifact@v3
+      # v4+ leaves dotfiles out of the artifact by default; _site has none.
+      - uses: actions/upload-pages-artifact@v5
         with:
           path: _site
+      # The deploy is tried TWICE. Run 45858501970 uploaded the artifact fine, and deploy-pages
+      # asked for it 0.2 s later and got "Found 0 artifact(s)": the artifact API had not caught
+      # up yet. That is GitHub's eventual consistency, not ours, and a re-run clears it.
       - id: deployment
-        uses: actions/deploy-pages@v4
+        continue-on-error: true
+        uses: actions/deploy-pages@v5
+      - name: Wait before retrying the deploy
+        if: steps.deployment.outcome == 'failure'
+        run: sleep 30
+      - id: deployment_retry
+        if: steps.deployment.outcome == 'failure'
+        uses: actions/deploy-pages@v5
